@@ -77,6 +77,11 @@ Open http://localhost:5173. The admin dashboard is at `/admin/login`.
 
 `test_security.py` attacks the API the way a stranger could. It fakes the AI and needs a throwaway local database; the commands are at the top of the file.
 
+## Who built it
+
+Avanguard is a team project by Pragya Richa, Devansh Kadu, Aditya Kale and Ansh Pandey, with Prof. Deepa Abin.
+Devansh Kadu wrote the code in this repository.
+
 ## Limits
 
 - The checks for personal details are patterns, so they miss names, addresses and unusual formats.
