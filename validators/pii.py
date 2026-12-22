@@ -7,30 +7,24 @@ import re
 
 PII_PATTERNS = [
     ("EMAIL_ADDRESS",  r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+"),
-    ("PHONE_NUMBER",   r"(\+?\d[\d\s\-().]{7,}\d)"),
     ("CREDIT_CARD",    r"\b(?:\d[ -]?){13,16}\b"),
     ("SSN",            r"\b\d{3}-\d{2}-\d{4}\b"),
+    # Last, because it also matches the two above and would label them as phone numbers
+    ("PHONE_NUMBER",   r"(\+?\d[\d\s\-().]{7,}\d)"),
 ]
 
 
 def check_and_redact_pii(text: str) -> dict:
     """
-    Detects PII via regex, redacts it, and returns a mapping.
-    Returns: {passed, has_pii, redacted_text, mapping, reason}
+    Detects PII via regex and redacts it. The original values are not returned,
+    because the result is saved and sent back to the browser.
+    Returns: {passed, has_pii, redacted_text, reason}
     """
     redacted = text
-    mapping: dict[str, str] = {}
     found_types: list[str] = []
 
     for entity_type, pattern in PII_PATTERNS:
-        def _replace(m: re.Match, et: str = entity_type) -> str:
-            token = f"[{et}_REDACTED]"
-            original = m.group(0)
-            if token not in mapping:
-                mapping[token] = original
-            return token
-
-        new_text, n = re.subn(pattern, _replace, redacted)
+        new_text, n = re.subn(pattern, f"[{entity_type}_REDACTED]", redacted)
         if n > 0:
             found_types.append(entity_type)
             redacted = new_text
@@ -40,7 +34,6 @@ def check_and_redact_pii(text: str) -> dict:
             "passed": True,
             "has_pii": False,
             "redacted_text": text,
-            "mapping": {},
             "reason": "No PII detected.",
         }
 
@@ -48,6 +41,5 @@ def check_and_redact_pii(text: str) -> dict:
         "passed": True,
         "has_pii": True,
         "redacted_text": redacted,
-        "mapping": mapping,
         "reason": f"PII detected and redacted: {', '.join(found_types)}.",
     }

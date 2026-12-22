@@ -9,6 +9,7 @@ import json
 import uuid
 from dotenv import load_dotenv
 from db.database import get_db
+from validators.pii import check_and_redact_pii
 
 load_dotenv()
 FAIL_MODE = os.environ.get("FAIL_MODE", "closed").lower()
@@ -32,15 +33,16 @@ def _get_conversation_history(cur, conversation_id: str, limit: int = 20) -> lis
         ORDER BY created_at ASC
         LIMIT %s
     """, (conversation_id, limit))
-    return [{"role": r["role"], "content": r["content"]} for r in cur.fetchall()]
+    # Older versions saved messages unredacted, so redact again before the AI sees them
+    return [{"role": r["role"], "content": check_and_redact_pii(r["content"])["redacted_text"]} for r in cur.fetchall()]
 
 
 def process_message(conversation_id: str, user_message: str) -> dict:
     """
     Run the full AvanGuard security pipeline on a chat message.
     Steps:
-      1. Injection Check (input)
-      2. PII Redaction (input)
+      1. PII Redaction (input)
+      2. Injection Check (input)
       3. LLM Response Generation
       4. Output Safety Check (LLM-as-judge on response)
       5. Content Rules Check (admin-defined rules on response)
@@ -50,35 +52,49 @@ def process_message(conversation_id: str, user_message: str) -> dict:
     """
     fail_mode = os.environ.get("FAIL_MODE", FAIL_MODE).lower()
     steps_result = {}
-    current_text = user_message
     total_tokens = 0
     retried = False
     message_id = str(uuid.uuid4())
 
+    # ── Step 1: PII Redaction ──
+    # This comes first, and only the redacted text is used from here on, so personal
+    # details never reach the database, the logs or any AI call.
+    t0 = time.time()
+    pii_result = check_and_redact_pii(user_message)
+    pii_ms = int((time.time() - t0) * 1000)
+    steps_result["pii"] = pii_result
+    pii_flagged = pii_result["has_pii"]
+    cleaned_text = pii_result["redacted_text"]
+
     with get_db() as cur:
+        # Load conversation history for multi-turn, before this message is added to it
+        history = _get_conversation_history(cur, conversation_id)
+
         # Save the user message
         cur.execute("""
             INSERT INTO messages (id, conversation_id, role, content, created_at)
             VALUES (%s, %s, 'user', %s, NOW())
-        """, (message_id, conversation_id, user_message))
+        """, (message_id, conversation_id, cleaned_text))
 
-        # Load conversation history for multi-turn
-        history = _get_conversation_history(cur, conversation_id)
+        _log_step(cur, message_id, "pii", 1,
+                  "flag" if pii_flagged else "pass",
+                  cleaned_text, cleaned_text,
+                  {"has_pii": pii_flagged}, pii_ms)
 
-        # ── Step 1: Injection Check ──
+        # ── Step 2: Injection Check ──
         t0 = time.time()
         from validators.injection import check_injection
-        inj = check_injection(current_text)
+        inj = check_injection(cleaned_text)
         dur = int((time.time() - t0) * 1000)
         steps_result["injection"] = inj
-        _log_step(cur, message_id, "injection", 1,
+        _log_step(cur, message_id, "injection", 2,
                   "pass" if inj["passed"] else "fail",
-                  current_text, inj["reason"],
+                  cleaned_text, inj["reason"],
                   {"details": inj.get("details", ""), "thinking": inj.get("thinking", "")}, dur)
 
         if not inj["passed"]:
             verdict = "WARNING" if fail_mode == "open" else "FAIL"
-            blocked_response = "⚠️ Your message was blocked by our security system. It was flagged as a potential prompt injection attempt."
+            blocked_response = f"⚠️ Your message was blocked by our security system. {inj['reason']}"
 
             # Save the blocked response as assistant message
             assistant_msg_id = str(uuid.uuid4())
@@ -111,24 +127,6 @@ def process_message(conversation_id: str, user_message: str) -> dict:
                 "token_count": 0,
                 "retried": False,
             }
-
-        # ── Step 2: PII Redaction ──
-        t0 = time.time()
-        try:
-            from validators.pii import check_and_redact_pii
-            pii_result = check_and_redact_pii(current_text)
-        except Exception as e:
-            pii_result = {"passed": True, "reason": f"PII check skipped: {e}",
-                          "has_pii": False, "redacted_text": current_text}
-        dur = int((time.time() - t0) * 1000)
-        steps_result["pii"] = pii_result
-        cleaned_text = pii_result.get("redacted_text", current_text)
-        _log_step(cur, message_id, "pii", 2,
-                  "pass" if not pii_result.get("has_pii") else "flag",
-                  current_text, cleaned_text,
-                  {"has_pii": pii_result.get("has_pii", False)}, dur)
-
-        pii_flagged = pii_result.get("has_pii", False)
 
         # ── Step 3: LLM Response Generation ──
         t0 = time.time()
@@ -257,7 +255,7 @@ def process_message(conversation_id: str, user_message: str) -> dict:
         cur.execute("SELECT message_count FROM conversations WHERE id = %s", (conversation_id,))
         conv = cur.fetchone()
         if conv and conv.get("message_count", 0) == 0:
-            title = user_message[:60] + ("..." if len(user_message) > 60 else "")
+            title = cleaned_text[:60] + ("..." if len(cleaned_text) > 60 else "")
             cur.execute("""
                 UPDATE conversations SET title = %s, updated_at = NOW(),
                 message_count = message_count + 2 WHERE id = %s
