@@ -64,10 +64,12 @@ def check_content_rules(response_text: str) -> dict:
                             "reason": f"Response contains blocked topic: '{topic}'.",
                         }
 
-        # ── Custom rules with block:/deny: prefix ──
+        # ── Custom rules with a block:/deny: prefix, on the name (as the dashboard suggests) or the value ──
         else:
-            if rule_value.startswith("block:") or rule_value.startswith("deny:"):
-                keywords = [k.strip().lower() for k in rule_value.split(":", 1)[1].split(",") if k.strip()]
+            prefixes = ("block:", "deny:")
+            if rule_name.startswith(prefixes) or rule_value.startswith(prefixes):
+                words = rule_value.split(":", 1)[1] if rule_value.startswith(prefixes) else rule_value
+                keywords = [k.strip().lower() for k in words.split(",") if k.strip()]
                 for kw in keywords:
                     if kw in lower_response:
                         return {
