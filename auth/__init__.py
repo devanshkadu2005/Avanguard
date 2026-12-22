@@ -7,8 +7,9 @@ from dotenv import load_dotenv
 load_dotenv()
 
 JWT_SECRET = os.environ.get("JWT_SECRET")
-if not JWT_SECRET:
-    raise ValueError("JWT_SECRET not found in environment. Add it to your .env file.")
+# A guessable secret lets anyone sign their own admin token
+if not JWT_SECRET or len(JWT_SECRET) < 32 or JWT_SECRET.startswith("change-me"):
+    raise ValueError("Set JWT_SECRET to a random string of at least 32 characters. See .env.example.")
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRY_HOURS = 24
 

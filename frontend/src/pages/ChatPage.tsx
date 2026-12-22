@@ -4,11 +4,11 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Shield, Plus, MessageSquare, Loader2, Menu, LogIn, LayoutDashboard } from "lucide-react";
 import { PromptInputBox } from "@/components/ui/ai-prompt-box";
 import PipelineAuditTrail from "@/components/PipelineAuditTrail";
-import { sendMessage, getConversations, getConversation, createConversation } from "@/lib/api";
-import type { Conversation, Message, PipelineLog } from "@/lib/api";
+import { sendMessage, getConversation, getSavedChats, saveChat } from "@/lib/api";
+import type { Message, PipelineLog, SavedChat } from "@/lib/api";
 
 export default function ChatPage() {
-  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [conversations, setConversations] = useState<SavedChat[]>(getSavedChats);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [logs, setLogs] = useState<Record<string, PipelineLog[]>>({});
@@ -17,22 +17,6 @@ export default function ChatPage() {
   const [expandedAudit, setExpandedAudit] = useState<Set<string>>(new Set());
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const nav = useNavigate();
-
-  const loadConversations = async () => {
-    try {
-      const convs = await getConversations();
-      setConversations(convs);
-      if (convs.length > 0 && !activeConvId) {
-        // Option to load first conv, but typically better to start fresh
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  useEffect(() => {
-    loadConversations();
-  }, []);
 
   useEffect(() => {
     if (activeConvId) {
@@ -57,6 +41,8 @@ export default function ChatPage() {
       setLogs(newLogs);
     } catch (e) {
       console.error(e);
+      setMessages([]);
+      setLogs({});
     } finally {
       setIsLoading(false);
       scrollToBottom();
@@ -95,7 +81,8 @@ export default function ChatPage() {
       
       if (!activeConvId) {
         setActiveConvId(res.conversation_id);
-        loadConversations();
+        const redacted = res.pipeline_logs.find(l => l.step_name === "pii")?.output_text ?? "";
+        setConversations(saveChat({ id: res.conversation_id, title: redacted.slice(0, 60) }));
       }
 
       setMessages(prev => {

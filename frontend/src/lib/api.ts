@@ -89,19 +89,23 @@ export async function sendMessage(message: string, conversationId?: string): Pro
   return r.json();
 }
 
-export async function getConversations(): Promise<Conversation[]> {
-  const r = await fetch("/api/conversations");
-  const d = await r.json();
-  return d.conversations;
+// The server never lists chats, so each browser remembers its own.
+const CHATS_KEY = "avanguard_chats";
+export type SavedChat = Pick<Conversation, "id" | "title">;
+
+export function getSavedChats(): SavedChat[] {
+  return JSON.parse(localStorage.getItem(CHATS_KEY) ?? "[]");
+}
+
+export function saveChat(chat: SavedChat): SavedChat[] {
+  const chats = [chat, ...getSavedChats()];
+  localStorage.setItem(CHATS_KEY, JSON.stringify(chats));
+  return chats;
 }
 
 export async function getConversation(id: string): Promise<{ conversation: Conversation; messages: Message[]; pipeline_logs: PipelineLog[] }> {
   const r = await fetch(`/api/conversations/${id}`);
-  return r.json();
-}
-
-export async function createConversation(): Promise<Conversation> {
-  const r = await fetch("/api/conversations", { method: "POST", headers: { "Content-Type": "application/json" } });
+  if (!r.ok) throw new Error("Could not load this conversation");
   return r.json();
 }
 
@@ -171,6 +175,14 @@ export async function getAdminInjectionRules(): Promise<InjectionRule[]> {
   const r = await fetch("/api/admin/injection-rules", { headers: authHeaders() });
   const d = await r.json();
   return d.rules;
+}
+
+export async function approveInjectionRule(id: number): Promise<void> {
+  await fetch(`/api/admin/injection-rules/${id}/approve`, { method: "PUT", headers: authHeaders() });
+}
+
+export async function deleteInjectionRule(id: number): Promise<void> {
+  await fetch(`/api/admin/injection-rules/${id}`, { method: "DELETE", headers: authHeaders() });
 }
 
 export async function getAdminLogs(messageId?: string): Promise<PipelineLog[]> {

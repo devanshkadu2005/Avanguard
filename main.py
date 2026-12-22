@@ -1,14 +1,16 @@
 import os
+import re
 import uuid
 import json
 import time
 import asyncio
+import logging
 from collections import defaultdict
 from fastapi import FastAPI, Request, HTTPException, Depends, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 from dotenv import load_dotenv
 
@@ -19,7 +21,7 @@ load_dotenv()
 
 app = FastAPI(title="AvanGuard v2 - Secure Chatbot")
 
-# Allow localhost in dev + any Vercel deployment URL in prod
+# The deployed site and API share one address, so only local dev needs this by default
 ALLOWED_ORIGINS = os.environ.get("ALLOWED_ORIGINS", "").split(",")
 ALLOWED_ORIGINS += ["http://localhost:5173", "http://127.0.0.1:5173"]
 ALLOWED_ORIGINS = [o.strip() for o in ALLOWED_ORIGINS if o.strip()]
@@ -27,21 +29,15 @@ ALLOWED_ORIGINS = [o.strip() for o in ALLOWED_ORIGINS if o.strip()]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    allow_origin_regex=r"https://.*\.vercel\.app",
-    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-from fastapi.responses import JSONResponse
-import traceback
-
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    return JSONResponse(
-        status_code=500,
-        content={"detail": "Internal Server Error", "error": str(exc), "traceback": traceback.format_exc()}
-    )
+    # Details go to the server log. Visitors must not see code paths or SQL.
+    logging.error("Unhandled error on %s", request.url.path, exc_info=exc)
+    return JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
 
 # ─── Rate Limiter ───
 class RateLimiter:
@@ -63,7 +59,10 @@ class RateLimiter:
         self.requests[key] = [t for t in self.requests[key] if now - t < self.window]
         return max(0, self.max_requests - len(self.requests[key]))
 
+# ponytail: counts live in this process, so each serverless instance has its own.
+# Move them to Postgres if the limits need to hold across instances.
 rate_limiter = RateLimiter(max_requests=20, window_seconds=60)
+login_limiter = RateLimiter(max_requests=10, window_seconds=300)
 
 # ─── WebSocket Manager ───
 class ConnectionManager:
@@ -106,7 +105,7 @@ def get_admin(request: Request):
 # ═══════════════════════════════════════════
 
 class ChatMessage(BaseModel):
-    message: str
+    message: str = Field(min_length=1, max_length=4000)
     conversation_id: Optional[str] = None
 
 @app.post("/api/chat")
@@ -147,24 +146,8 @@ async def chat(body: ChatMessage, request: Request):
 
     return result
 
-@app.get("/api/conversations")
-def list_conversations():
-    with get_db() as cur:
-        cur.execute("SELECT * FROM conversations ORDER BY updated_at DESC")
-        rows = cur.fetchall()
-    return {"conversations": [dict(r) for r in rows]}
-
-@app.post("/api/conversations")
-def create_conversation():
-    conversation_id = str(uuid.uuid4())
-    with get_db() as cur:
-        cur.execute("""
-            INSERT INTO conversations (id, title, status)
-            VALUES (%s, 'New Conversation', 'active') RETURNING *
-        """, (conversation_id,))
-        row = cur.fetchone()
-    return dict(row)
-
+# Visitors have no accounts, so the random conversation id is what gives access.
+# Never list the ids publicly: each browser remembers its own.
 @app.get("/api/conversations/{conversation_id}")
 def get_conversation(conversation_id: str):
     with get_db() as cur:
@@ -201,7 +184,9 @@ class LoginBody(BaseModel):
     password: str
 
 @app.post("/api/admin/login")
-def admin_login(body: LoginBody):
+def admin_login(body: LoginBody, request: Request):
+    if not login_limiter.is_allowed(request.client.host if request.client else "unknown"):
+        raise HTTPException(429, "Too many login attempts. Try again in a few minutes.")
     with get_db() as cur:
         cur.execute("SELECT * FROM admin_users WHERE username = %s", (body.username,))
         user = cur.fetchone()
@@ -212,16 +197,6 @@ def admin_login(body: LoginBody):
     token = create_token(body.username)
     return {"token": token, "username": body.username}
 
-
-@app.get("/api/admin/setup")
-def run_setup():
-    try:
-        from db.migrations import run_migrations
-        run_migrations()
-        return {"status": "success", "message": "Database migrations applied successfully"}
-    except Exception as e:
-        import traceback
-        raise HTTPException(500, f"Migration failed: {str(e)}\n{traceback.format_exc()}")
 
 @app.get("/api/admin/dashboard")
 def admin_dashboard(admin=Depends(get_admin)):
@@ -313,6 +288,26 @@ def admin_injection_rules(admin=Depends(get_admin)):
         cur.execute("SELECT * FROM injection_rules ORDER BY id")
         rows = cur.fetchall()
     return {"rules": [dict(r) for r in rows]}
+
+@app.put("/api/admin/injection-rules/{rule_id}/approve")
+def admin_approve_injection_rule(rule_id: int, admin=Depends(get_admin)):
+    with get_db() as cur:
+        cur.execute("SELECT pattern FROM injection_rules WHERE id = %s", (rule_id,))
+        rule = cur.fetchone()
+        if not rule:
+            raise HTTPException(404, "Pattern not found")
+        try:
+            re.compile(rule["pattern"])
+        except re.error:
+            raise HTTPException(400, "This pattern is not valid")
+        cur.execute("UPDATE injection_rules SET source = 'approved' WHERE id = %s", (rule_id,))
+    return {"ok": True}
+
+@app.delete("/api/admin/injection-rules/{rule_id}")
+def admin_delete_injection_rule(rule_id: int, admin=Depends(get_admin)):
+    with get_db() as cur:
+        cur.execute("DELETE FROM injection_rules WHERE id = %s", (rule_id,))
+    return {"ok": True}
 
 @app.get("/api/admin/logs")
 def admin_logs(message_id: Optional[str] = None, admin=Depends(get_admin)):

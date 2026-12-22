@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { ShieldAlert, Database, ArrowLeft, Plus, X, Save, Trash2 } from "lucide-react";
-import { getAdminRules, createAdminRule, deleteAdminRule, updateAdminRule, getAdminInjectionRules } from "@/lib/api";
+import { getAdminRules, createAdminRule, deleteAdminRule, updateAdminRule, getAdminInjectionRules, approveInjectionRule, deleteInjectionRule } from "@/lib/api";
 import type { Rule, InjectionRule } from "@/lib/api";
 
 export default function AdminRules() {
@@ -43,6 +43,11 @@ export default function AdminRules() {
   const handleDeleteRule = async (name: string) => {
     if (!confirm(`Delete rule ${name}?`)) return;
     await deleteAdminRule(name);
+    loadData();
+  };
+
+  const handleInjectionRule = async (action: (id: number) => Promise<void>, id: number) => {
+    await action(id);
     loadData();
   };
 
@@ -125,12 +130,19 @@ export default function AdminRules() {
 
         {activeTab === "injection" && (
           <div>
-            <h2 style={{ fontSize: "1.2rem", fontWeight: 600, marginBottom: "1rem" }}>Known Injection Patterns</h2>
+            <h2 style={{ fontSize: "1.2rem", fontWeight: 600, marginBottom: "0.5rem" }}>Known Injection Patterns</h2>
+            <p style={{ fontSize: "0.85rem", color: "rgba(255,255,255,0.5)", marginBottom: "1rem" }}>Patterns written by the AI are not used until you approve them. Delete any that would also match normal messages.</p>
             <div style={{ background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.05)", borderRadius: "12px", overflow: "hidden" }}>
               {injectionRules.map((r, i) => (
                 <div key={r.id} style={{ padding: "1rem 1.5rem", borderBottom: i === injectionRules.length-1 ? "none" : "1px solid rgba(255,255,255,0.05)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <code style={{ color: "#ef4444", fontSize: "0.85rem" }}>{r.pattern}</code>
-                  <span style={{ fontSize: "0.75rem", color: "rgba(255,255,255,0.3)", textTransform: "uppercase" }}>{r.source}</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexShrink: 0 }}>
+                    <span style={{ fontSize: "0.75rem", color: "rgba(255,255,255,0.3)", textTransform: "uppercase" }}>{r.source === "ai_generated" ? "waiting for approval" : r.source}</span>
+                    {r.source === "ai_generated" && (
+                      <button onClick={() => handleInjectionRule(approveInjectionRule, r.id)} style={{ padding: "0.4rem 0.75rem", background: "#6366f1", color: "white", border: "none", borderRadius: "8px", cursor: "pointer", fontSize: "0.8rem" }}>Approve</button>
+                    )}
+                    <button aria-label={`Delete pattern ${r.pattern}`} onClick={() => { if (confirm(`Delete pattern ${r.pattern}?`)) handleInjectionRule(deleteInjectionRule, r.id); }} style={{ background: "rgba(239,68,68,0.1)", border: "1px solid rgba(239,68,68,0.2)", color: "#ef4444", padding: "0.4rem", borderRadius: "8px", cursor: "pointer" }}><Trash2 size={14} /></button>
+                  </div>
                 </div>
               ))}
             </div>

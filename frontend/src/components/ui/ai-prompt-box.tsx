@@ -35,6 +35,7 @@ export const PromptInputBox = React.forwardRef((props: PromptInputBoxProps, ref:
     >
       <input
         type="text"
+        maxLength={4000}
         value={input}
         onChange={(e) => setInput(e.target.value)}
         disabled={isLoading}

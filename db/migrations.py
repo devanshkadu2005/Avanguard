@@ -1,5 +1,6 @@
 """
-Run this script once to create all tables and seed data in Supabase.
+Creates the tables and seed data, and sets the admin password from ADMIN_PASSWORD.
+Safe to run again: it keeps existing data. Run it from your own computer, never from a web route.
 Usage: python -m db.migrations
 """
 import os
@@ -16,17 +17,15 @@ if "?sslmode" in DIRECT_URL and "sslmode=require" not in DIRECT_URL:
 
 def run_migrations():
     import psycopg2
+
+    admin_user = os.environ.get("ADMIN_USERNAME") or "admin"
+    admin_pass = os.environ.get("ADMIN_PASSWORD", "")
+    if len(admin_pass) < 12:
+        sys.exit("Set ADMIN_PASSWORD to at least 12 characters before running this.")
+
     conn = psycopg2.connect(DIRECT_URL)
     conn.autocommit = True
     cur = conn.cursor()
-
-    print("🗑️ Dropping old v1 tables to ensure clean v2 schema...")
-    cur.execute("""
-        DROP TABLE IF EXISTS 
-            tickets, orders, pipeline_logs, business_rules, 
-            injection_rules, messages, conversations, admin_users 
-        CASCADE;
-    """)
 
     print("🔧 Creating v2 tables...")
 
@@ -112,6 +111,11 @@ def run_migrations():
     """)
     print("  ✅ admin_users")
 
+    # Supabase serves every table in "public" over its own web API. With row level
+    # security on and no policies, only this backend (the table owner) can read them.
+    for table in ("conversations", "messages", "business_rules", "injection_rules", "pipeline_logs", "admin_users"):
+        cur.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+
     # ── Seed data ──
     print("\n🌱 Seeding data...")
 
@@ -146,13 +150,11 @@ def run_migrations():
     print(f"  ✅ {len(patterns)} injection rules")
 
     # Admin user
-    admin_user = os.environ.get("ADMIN_USERNAME", "admin")
-    admin_pass = os.environ.get("ADMIN_PASSWORD", "admin123")
     hashed = _bcrypt.hashpw(admin_pass.encode('utf-8'), _bcrypt.gensalt()).decode('utf-8')
     cur.execute("""
         INSERT INTO admin_users (username, password_hash)
         VALUES (%s, %s)
-        ON CONFLICT (username) DO NOTHING
+        ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash
     """, (admin_user, hashed))
     print(f"  ✅ admin user: {admin_user}")
 
